@@ -1,0 +1,325 @@
+// TaskGrade data model (PostgreSQL)
+// V1: users + audit trail · V2: teams, tasks, assignees, comments
+// V3: submissions + stored files · V4: collaborative code workspaces
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  MANAGER
+  EMPLOYEE
+}
+
+model User {
+  id                 String    @id @default(uuid()) @db.Uuid
+  email              String    @unique
+  name               String
+  passwordHash       String
+  role               Role      @default(EMPLOYEE)
+  isActive           Boolean   @default(true)
+  mustChangePassword Boolean   @default(true)
+  failedLoginCount   Int       @default(0)
+  lockedUntil        DateTime?
+  lastLoginAt        DateTime?
+  passwordChangedAt  DateTime  @default(now())
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  auditLogs       AuditLog[]
+  managedTeams    Team[]         @relation("TeamManager")
+  memberships     TeamMember[]
+  createdTasks    Task[]         @relation("TaskCreator")
+  assignments     TaskAssignee[]
+  taskComments    TaskComment[]
+  submissions     Submission[]
+  uploads         StoredFile[]
+  snapshots       CodeSnapshot[]
+
+  rubrics         Rubric[]
+grades          Grade[] @relation("GradedBy")
+reviewComments  CodeReviewComment[] @relation("ReviewCommentAuthor")
+
+  @@index([role, isActive])
+}
+
+enum Priority {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum TaskStatus {
+  ASSIGNED
+  IN_PROGRESS
+  SUBMITTED
+  GRADED
+}
+
+model Team {
+  id          String       @id @default(uuid()) @db.Uuid
+  name        String       @unique
+  description String?
+  managerId   String       @db.Uuid
+  manager     User         @relation("TeamManager", fields: [managerId], references: [id], onDelete: Restrict)
+  members     TeamMember[]
+  tasks       Task[]
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  @@index([managerId])
+}
+
+model TeamMember {
+  teamId   String   @db.Uuid
+  userId   String   @db.Uuid
+  team     Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  joinedAt DateTime @default(now())
+
+  @@id([teamId, userId])
+  @@index([userId])
+}
+
+model Task {
+  id          String     @id @default(uuid()) @db.Uuid
+  title       String
+  description String
+  priority    Priority   @default(MEDIUM)
+  status      TaskStatus @default(ASSIGNED)
+  dueAt       DateTime
+  createdById String     @db.Uuid
+  createdBy   User       @relation("TaskCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  /// set when the task was assigned to a whole team (assignees are snapshotted below)
+  teamId      String?    @db.Uuid
+  team        Team?      @relation(fields: [teamId], references: [id], onDelete: SetNull)
+  startedAt   DateTime?
+  submittedAt DateTime?
+  gradedAt    DateTime?
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  assignees   TaskAssignee[]
+  comments    TaskComment[]
+  submissions Submission[]
+  files       StoredFile[]
+  workspace   Workspace?
+
+  grades Grade[]
+
+  @@index([status, dueAt])
+  @@index([createdById, status])
+  @@index([teamId])
+}
+
+model TaskAssignee {
+  taskId     String   @db.Uuid
+  userId     String   @db.Uuid
+  task       Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  assignedAt DateTime @default(now())
+
+  @@id([taskId, userId])
+  @@index([userId])
+}
+
+model TaskComment {
+  id        String   @id @default(uuid()) @db.Uuid
+  taskId    String   @db.Uuid
+  authorId  String   @db.Uuid
+  task      Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  author    User     @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  body      String
+  createdAt DateTime @default(now())
+
+  @@index([taskId, createdAt])
+}
+
+// Append-only security & activity log. The application never updates or
+// deletes rows; restrict UPDATE/DELETE on this table at the DB-role level
+// in production (see docs/SECURITY.md).
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  actorId    String?  @db.Uuid
+  actor      User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  action     String
+  entityType String
+  entityId   String?
+  ip         String?
+  userAgent  String?
+  metadata   Json?
+  createdAt  DateTime @default(now())
+
+  @@index([actorId, createdAt])
+  @@index([entityType, entityId])
+  @@index([createdAt])
+}
+
+enum FileKind {
+  TASK_ATTACHMENT
+  SUBMISSION
+}
+
+/// Metadata for an uploaded file. The bytes live on disk/object storage under
+/// a random `storageKey`; the original name is display-only and never used as a path.
+model StoredFile {
+  id           String      @id @default(uuid()) @db.Uuid
+  kind         FileKind
+  taskId       String      @db.Uuid
+  task         Task        @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  submissionId String?     @db.Uuid
+  submission   Submission? @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  uploadedById String      @db.Uuid
+  uploadedBy   User        @relation(fields: [uploadedById], references: [id], onDelete: Restrict)
+  originalName String
+  mimeType     String
+  sizeBytes    Int
+  sha256       String
+  storageKey   String      @unique
+  createdAt    DateTime    @default(now())
+
+  @@index([taskId, kind])
+  @@index([submissionId])
+}
+
+model Submission {
+  id            String       @id @default(uuid()) @db.Uuid
+  taskId        String       @db.Uuid
+  task          Task         @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  submittedById String       @db.Uuid
+  submittedBy   User         @relation(fields: [submittedById], references: [id], onDelete: Restrict)
+  /// 1, 2, 3 … – increments on every resubmission after "changes requested"
+  version       Int
+  notes         String       @default("")
+  files         StoredFile[]
+
+  grades         Grade[]
+reviewComments CodeReviewComment[]
+
+  /// immutable copy of the code workspace taken at submission time (V4)
+  snapshotId    String?       @db.Uuid
+  snapshot      CodeSnapshot? @relation(fields: [snapshotId], references: [id], onDelete: SetNull)
+  createdAt     DateTime     @default(now())
+
+  @@unique([taskId, version])
+  @@index([taskId, createdAt])
+}
+
+/// One collaborative code workspace per task.
+model Workspace {
+  id        String         @id @default(uuid()) @db.Uuid
+  taskId    String         @unique @db.Uuid
+  task      Task           @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  files     CodeFile[]
+  snapshots CodeSnapshot[]
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+}
+
+/// A file inside a workspace. `yState` is the Yjs CRDT document (source of truth
+/// for live collaboration); `content` is a plain-text copy kept in sync by the
+/// collab server for snapshots, search and grading.
+model CodeFile {
+  id           String    @id @default(uuid()) @db.Uuid
+  workspaceId  String    @db.Uuid
+  workspace    Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  path         String
+  language     String
+  yState       Bytes?
+  content      String    @default("")
+  lastEditedAt DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@unique([workspaceId, path])
+}
+
+/// Immutable point-in-time copy of every file in a workspace.
+model CodeSnapshot {
+  id          String       @id @default(uuid()) @db.Uuid
+  workspaceId String       @db.Uuid
+  workspace   Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  label       String
+  /// [{ path, language, content }]
+  files       Json
+  createdById String       @db.Uuid
+  createdBy   User         @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  createdAt   DateTime     @default(now())
+  submissions Submission[]
+
+  @@index([workspaceId, createdAt])
+}
+
+
+model Rubric {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String
+  description String?
+  createdById String   @db.Uuid
+  createdBy   User     @relation(fields: [createdById], references: [id])
+  criteria    RubricCriterion[]
+  grades      Grade[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model RubricCriterion {
+  id          String   @id @default(uuid()) @db.Uuid
+  rubricId    String   @db.Uuid
+  rubric      Rubric   @relation(fields: [rubricId], references: [id], onDelete: Cascade)
+  name        String
+  description String?
+  weight      Float
+  scores      CriterionScore[]
+}
+
+model Grade {
+  id           String   @id @default(uuid()) @db.Uuid
+  taskId       String   @db.Uuid
+  submissionId String   @db.Uuid
+  rubricId     String   @db.Uuid
+  gradedById   String   @db.Uuid
+  totalScore   Float
+  feedback     String?
+  task         Task       @relation(fields: [taskId], references: [id])
+  submission   Submission @relation(fields: [submissionId], references: [id])
+  rubric       Rubric     @relation(fields: [rubricId], references: [id])
+  gradedBy     User       @relation("GradedBy", fields: [gradedById], references: [id])
+  scores       CriterionScore[]
+  createdAt    DateTime @default(now())
+
+  @@unique([submissionId])
+}
+
+model CriterionScore {
+  id          String   @id @default(uuid()) @db.Uuid
+  gradeId     String   @db.Uuid
+  criterionId String   @db.Uuid
+  score       Float
+  comment     String?
+  grade       Grade    @relation(fields: [gradeId], references: [id], onDelete: Cascade)
+  criterion   RubricCriterion @relation(fields: [criterionId], references: [id])
+
+  @@unique([gradeId, criterionId])
+}
+
+model CodeReviewComment {
+  id           String   @id @default(uuid()) @db.Uuid
+  submissionId String   @db.Uuid
+  authorId     String   @db.Uuid
+  filePath     String
+  lineNumber   Int
+  body         String
+  submission   Submission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  author       User       @relation("ReviewCommentAuthor", fields: [authorId], references: [id])
+  createdAt    DateTime @default(now())
+
+  @@index([submissionId, filePath, lineNumber])
+}

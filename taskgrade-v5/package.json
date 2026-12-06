@@ -1,0 +1,28 @@
+{
+  "name": "taskgrade",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Corporate Task Assignment & Grading System with a collaborative real-time code editor",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=20.11"
+  },
+  "scripts": {
+    "dev": "concurrently -n api,collab,web -c blue,magenta,green \"npm run dev -w @taskgrade/api\" \"npm run dev -w @taskgrade/collab\" \"npm run dev -w @taskgrade/web\"",
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "db:generate": "npm run generate -w @taskgrade/db",
+    "db:migrate": "npm run migrate -w @taskgrade/db",
+    "db:deploy": "npm run deploy -w @taskgrade/db",
+    "db:seed": "npm run seed -w @taskgrade/db"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "typescript": "^5.7.3"
+  }
+}
